@@ -1,6 +1,5 @@
 """交接：建立（共享專案或 .zip，論文另附 PDF）、看進度與結果、修改文件、實驗對照、題目與測驗。
 看得到的人（交接人、共享專案成員、管理員）都可以修改文件與題目，因為上一代與下一代都可能發現答案有誤。"""
-import asyncio
 import re
 import secrets
 from typing import Literal, Optional
@@ -9,7 +8,7 @@ from pydantic import BaseModel, Field
 from app.storage.handover import MAX_ZIP_BYTES, HandoverError, handover_manager
 
 router = APIRouter()
-MAX_PDF_BYTES = 50 * 1024 * 1024
+MAX_PDF_BYTES = 100 * 1024 * 1024
 
 
 def _run(action):
@@ -27,20 +26,31 @@ def _upload_dir(user_id):
 
 @router.post("/api/handover/uploads")
 async def upload(request: Request):
-    """先把 .zip 或 PDF 上傳成暫存檔，建立交接時再帶上暫存 ID。"""
-    data = bytearray()
-    async for chunk in request.stream():
-        data.extend(chunk)
-        if len(data) > max(MAX_ZIP_BYTES, MAX_PDF_BYTES):
-            raise HTTPException(status_code=413, detail="檔案超過 50 MB。")
-    if not data:
-        raise HTTPException(status_code=400, detail="檔案是空的。")
-    kind = "pdf" if bytes(data[:5]) == b"%PDF-" else "zip" if bytes(data[:4]) == b"PK\x03\x04" else None
-    if not kind:
-        raise HTTPException(status_code=422, detail="只接受 .zip 或 PDF。")
-    upload_id = f"{kind}_{secrets.token_hex(12)}"
-    (_upload_dir(request.state.user["id"]) / upload_id).write_bytes(bytes(data))
-    return {"id": upload_id, "kind": kind, "size": len(data)}
+    """先把 .zip 或 PDF 上傳成暫存檔（邊收邊寫入磁碟），建立交接時再帶上暫存 ID。"""
+    folder = _upload_dir(request.state.user["id"])
+    tmp = folder / f"part_{secrets.token_hex(12)}"
+    size, head = 0, b""
+    try:
+        with open(tmp, "wb") as out:
+            async for chunk in request.stream():
+                if len(head) < 8:
+                    head += chunk[:8]
+                size += len(chunk)
+                if size > MAX_ZIP_BYTES:
+                    raise HTTPException(status_code=413, detail="檔案太大（.zip 上限 500 MB、PDF 上限 100 MB）。")
+                out.write(chunk)
+        kind = "pdf" if head.startswith(b"%PDF-") else "zip" if head.startswith(b"PK\x03\x04") else None
+        if not size:
+            raise HTTPException(status_code=400, detail="檔案是空的。")
+        if not kind:
+            raise HTTPException(status_code=422, detail="只接受 .zip 或 PDF。")
+        if kind == "pdf" and size > MAX_PDF_BYTES:
+            raise HTTPException(status_code=413, detail="PDF 超過 100 MB。")
+        upload_id = f"{kind}_{secrets.token_hex(12)}"
+        tmp.replace(folder / upload_id)
+        return {"id": upload_id, "kind": kind, "size": size}
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def _take(user_id, upload_id, kind):
@@ -82,12 +92,14 @@ class ExperimentIn(BaseModel):
 class QuestionIn(BaseModel):
     module: Optional[str] = Field(default=None, max_length=100)
     question: Optional[str] = Field(default=None, max_length=600)
-    answer: Optional[str] = Field(default=None, max_length=2500)
+    options: Optional[list[str]] = Field(default=None, max_length=4)
+    correct: Optional[int] = None
+    answer: Optional[str] = Field(default=None, max_length=2500)   # 解析：為什麼這個答案正確
     source: Optional[str] = Field(default=None, max_length=1200)
 
 
 class AnswerIn(BaseModel):
-    answer: str = Field(max_length=3500)
+    choice: int
 
 
 def _set(model):
@@ -183,6 +195,5 @@ def delete_question(handover_id: int, question_id: int, request: Request):
 
 
 @router.post("/api/handover/{handover_id}/questions/{question_id}/answer")
-async def answer(handover_id: int, question_id: int, data: AnswerIn, request: Request):
-    user = request.state.user
-    return await asyncio.to_thread(lambda: _run(lambda: handover_manager.grade(handover_id, question_id, data.answer, user)))
+def answer(handover_id: int, question_id: int, data: AnswerIn, request: Request):
+    return _run(lambda: handover_manager.grade(handover_id, question_id, data.choice, request.state.user))

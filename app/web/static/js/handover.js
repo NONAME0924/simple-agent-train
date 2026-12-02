@@ -3,7 +3,7 @@
   const byId = id => document.getElementById(id);
   const el = (tag, content, className) => { const node = document.createElement(tag); if (content !== undefined && content !== null) node.textContent = content; if (className) node.className = className; return node; };
   const btn = (label, action, className = "secondary-button") => { const node = el("button", label, className); node.type = "button"; node.onclick = action; return node; };
-  const STEPS = [["open", "找出怎麼打開"], ["map", "程式地圖"], ["files", "逐檔分析"], ["modules", "模組整理"], ["arch", "架構與運作邏輯"], ["experiments", "實驗與程式對照"], ["questions", "出題"]];
+  const STEPS = [["map", "程式地圖與事實清單"], ["open", "找出怎麼打開"], ["files", "逐檔分析"], ["modules", "模組整理"], ["arch", "架構與運作邏輯"], ["experiments", "實驗與程式對照"], ["questions", "出題"]];
   const STATUS = { queued: ["排隊中", "warn"], running: ["分析中", "warn"], done: ["已完成", "green"], failed: ["失敗", "red"], stopped: ["已停止", "gray"] };
   const KIND = { project: ["專案", "blue"], paper: ["論文", "violet"] };
   const chip = ([label, tone]) => el("span", label, `chip chip-${tone}`);
@@ -237,7 +237,7 @@
     card.append(el("p", "載入中…", "help-text"));
     try {
       const data = await api(`/api/handover/${current.id}/map`);
-      card.replaceChildren(el("p", "由程式靜態分析產生（不經 AI）：上方是呼叫關係圖，下方是每個檔案的類別與函式。", "help-text"));
+      card.replaceChildren(el("p", "由程式直接解析產生（不經 AI）：上方是檔案之間的使用關係，下方是事實清單（每個檔案定義的函式、使用關係、外部套件、入口）。AI 寫文件時只能依這份清單。", "help-text"));
       if (data.graph && data.graph.includes("-->")) {
         const box = el("div", undefined, "ho-graph"), graph = el("div", data.graph, "mermaid"); box.append(graph); card.append(box);
         try {
@@ -299,109 +299,129 @@
     byId("ho-view").prepend(form); inputs.label.focus();
   }
 
-  // ---------------- 測驗 ----------------
+  // ---------------- 測驗（四選一） ----------------
+  const LETTERS = ["A", "B", "C", "D"];
   async function renderQuiz() {
     try { quiz.data = await api(`/api/handover/${current.id}/questions`); }
     catch (error) { byId("ho-view").replaceChildren(el("p", error.message, "runtime-error")); return; }
     if (quiz.manage) return renderManage();
-    const { questions, attempts } = quiz.data;
-    const wrap = el("div", undefined, "ho-two");
+    const questions = quiz.data.questions.filter(q => q.options.length === 4);
     const main = el("div", undefined, "ho-quiz-main");
     if (!questions.length) {
-      main.append(Object.assign(el("div", undefined, "ho-card"), {}));
-      main.firstChild.append(el("p", "還沒有題目。可以按「管理題目」手動新增。", "help-text"), btn("管理題目", () => { quiz.manage = true; renderQuiz(); }));
-      byId("ho-view").replaceChildren(main); return;
+      const card = el("div", undefined, "ho-card");
+      card.append(el("p", "還沒有選擇題。可以按「重新分析」讓 AI 出題，或到「管理題目」手動新增。", "help-text"), btn("管理題目", () => { quiz.manage = true; renderQuiz(); }));
+      main.append(card); byId("ho-view").replaceChildren(main); return;
     }
     quiz.index = Math.min(quiz.index, questions.length - 1);
     const q = questions[quiz.index];
-    const mine = id => quiz.data.attempts.find(a => a.question_id === id && a.user_id === currentUser.id);  // 讀最新的作答紀錄
+    const mine = id => quiz.data.attempts.find(a => a.question_id === id && a.user_id === currentUser.id);
     const card = el("div", undefined, "ho-card ho-q");
     const top = el("div", undefined, "ho-q-top");
     top.append(el("span", `第 ${quiz.index + 1} 題 / 共 ${questions.length} 題`, "chip chip-blue"), ...(q.module ? [el("span", q.module, "chip chip-gray")] : []), el("span", "", "ho-spacer"));
     const nav = el("div", undefined, "ho-qnav");
     questions.forEach((item, i) => {
       const a = mine(item.id), b = el("button", String(i + 1), `ho-qn${i === quiz.index ? " is-current" : a ? (a.correct ? " is-ok" : " is-bad") : ""}`);
-      b.type = "button"; b.setAttribute("aria-label", `第 ${i + 1} 題${a ? (a.correct ? "，答對" : "，答錯") : ""}`); b.onclick = () => { quiz.index = i; renderQuiz(); }; nav.append(b);
+      b.type = "button"; b.setAttribute("aria-label", `第 ${i + 1} 題${a ? (a.correct ? "，上次答對" : "，上次答錯") : ""}`); b.onclick = () => { quiz.index = i; renderQuiz(); }; nav.append(b);
     });
     top.append(nav);
-    const area = Object.assign(el("textarea", undefined, "ho-answer"), { rows: 5, maxLength: 3000, placeholder: "用自己的話簡答即可，不用寫程式。" });
-    area.setAttribute("aria-label", "你的答案");
+    const group = el("div", undefined, "ho-options"); group.setAttribute("role", "radiogroup"); group.setAttribute("aria-label", "選項");
+    let picked = null;
     const result = el("div");
+    q.options.forEach((option, i) => {
+      const label = el("label", undefined, "ho-option");
+      const radio = Object.assign(el("input"), { type: "radio", name: `ho-q-${q.id}`, value: String(i) });
+      radio.onchange = () => { picked = i; submit.disabled = false; };
+      label.append(radio, el("span", LETTERS[i], "ho-letter"), el("span", option));
+      group.append(label);
+    });
     const submit = btn("送出答案", async () => {
-      if (!area.value.trim()) { status("請先作答。"); return; }
-      submit.disabled = true; submit.textContent = "AI 評分中…"; status("");
+      if (picked === null) return;
+      submit.disabled = true; status("");
       try {
-        const r = await api(`/api/handover/${current.id}/questions/${q.id}/answer`, "POST", { answer: area.value });
+        const r = await api(`/api/handover/${current.id}/questions/${q.id}/answer`, "POST", { choice: picked });
+        group.querySelectorAll(".ho-option").forEach((label, i) => {
+          label.classList.toggle("is-right", i === r.correct_index); label.classList.toggle("is-wrong", i === picked && !r.correct);
+          label.querySelector("input").disabled = true;
+        });
         const box = el("div", undefined, `ho-card ho-result ${r.correct ? "is-ok" : "is-bad"}`);
-        box.append(el("strong", r.correct ? "正確" : "錯誤", `chip ${r.correct ? "chip-green" : "chip-red"}`), el("p", r.feedback));
-        const std = el("details"); std.append(el("summary", "看標準答案"), el("p", r.standard, "ho-std"), ...(r.source ? [el("p", `出處（統整文件）：「${plain(r.source)}」`, "help-text")] : []));
-        box.append(std, Object.assign(el("div", undefined, "button-row"), {}));
-        if (quiz.index < questions.length - 1) box.lastChild.append(btn("下一題", () => { quiz.index++; renderQuiz(); }, "primary-button"));
-        result.replaceChildren(box);
+        box.append(el("strong", r.correct ? "正確" : `錯誤，正確答案是 ${LETTERS[r.correct_index]}`, `chip ${r.correct ? "chip-green" : "chip-red"}`),
+          ...(r.explanation ? [el("p", r.explanation)] : []), ...(r.source ? [el("p", `出處（統整文件）：「${plain(r.source)}」`, "help-text")] : []));
+        const row = el("div", undefined, "button-row");
+        row.append(btn("再作答一次", () => renderQuiz()));
+        if (quiz.index < questions.length - 1) row.append(btn("下一題", () => { quiz.index++; renderQuiz(); }, "primary-button"));
+        box.append(row); result.replaceChildren(box);
         quiz.data = await api(`/api/handover/${current.id}/questions`); renderSide();
-        nav.children[quiz.index].className = `ho-qn is-current`;
-      } catch (error) { status(error.message); }
-      finally { submit.disabled = false; submit.textContent = "送出答案"; }
+      } catch (error) { status(error.message); submit.disabled = false; }
     }, "primary-button");
-    card.append(top, el("p", q.question, "ho-question"), area, Object.assign(el("div", undefined, "button-row ho-q-foot"), {}));
+    submit.disabled = true;
+    card.append(top, el("p", q.question, "ho-question"), group, Object.assign(el("div", undefined, "button-row ho-q-foot"), {}));
     card.lastChild.append(el("span", "答案以「架構與運作邏輯」「模組說明」為準。", "help-text"), el("span", "", "ho-spacer"), submit);
     main.append(card, result);
     const side = el("aside", undefined, "ho-card ho-quiz-side");
     function renderSide() {
-      const { questions: qs, attempts: at } = quiz.data;
+      const qs = quiz.data.questions.filter(item => item.options.length === 4), at = quiz.data.attempts;
       const ok = qs.filter(item => mine(item.id)?.correct).length, done = qs.filter(item => mine(item.id)).length;
-      side.replaceChildren(el("h3", "我的作答"), el("p", `已作答 ${done} / ${qs.length} 題，答對 ${ok} 題。`, "help-text"),
+      side.replaceChildren(el("h3", "我的作答"), el("p", `已作答 ${done} / ${qs.length} 題，最近一次答對 ${ok} 題。`, "help-text"),
         btn("管理題目", () => { quiz.manage = true; renderQuiz(); }), el("h3", "所有人的作答紀錄"));
       const log = el("div", undefined, "ho-attempts");
       for (const a of at.slice(0, 40)) {
         const n = qs.findIndex(item => item.id === a.question_id);
         const row = el("details", undefined, "ho-attempt"); const s = el("summary");
         s.append(el("span", a.correct ? "正確" : "錯誤", `chip ${a.correct ? "chip-green" : "chip-red"}`), el("span", `${a.user_name}・第 ${n + 1 || "?"} 題`), el("span", a.created_at.slice(5, 16), "help-text"));
-        row.append(s, el("p", a.answer), ...(a.feedback ? [el("p", a.feedback, "help-text")] : [])); log.append(row);
+        row.append(s, el("p", `選了：${a.answer}`)); log.append(row);
       }
       side.append(at.length ? log : el("p", "還沒有人作答。", "help-text"));
     }
     renderSide();
-    wrap.append(main, side);
+    const wrap = el("div", undefined, "ho-two"); wrap.append(main, side);
     byId("ho-view").replaceChildren(wrap);
-    area.focus();
   }
 
   function renderManage() {
     const wrap = el("div", undefined, "ho-one");
     const head = el("div", undefined, "button-row");
-    head.append(el("p", "交接的上一代與下一代都可以修改題目與標準答案。題目請問模組或整體在做什麼，標準答案要能在統整文件中找到。", "help-text ho-grow"),
+    head.append(el("p", "交接的上一代與下一代都可以修改題目、選項與正確答案。題目請檢查概念理解，正確答案要能在統整文件中找到。", "help-text ho-grow"),
       btn("新增題目", () => editQ(null)), btn("回到測驗", () => { quiz.manage = false; renderQuiz(); }, "primary-button"));
     wrap.append(head);
     quiz.data.questions.forEach((q, i) => {
       const card = el("div", undefined, "ho-card ho-qedit");
       const top = el("div", undefined, "ho-doc-head");
-      top.append(el("strong", `第 ${i + 1} 題`), ...(q.module ? [el("span", q.module, "chip chip-gray")] : []), el("span", `${q.updated_by_name === "AI" ? "AI 出題" : `${q.updated_by_name} 修改`}・${q.updated_at.slice(5, 16)}`, "help-text"),
+      top.append(el("strong", `第 ${i + 1} 題`), ...(q.module ? [el("span", q.module, "chip chip-gray")] : []),
+        el("span", `${q.updated_by_name === "AI" ? "AI 出題" : `${q.updated_by_name} 修改`}・${q.updated_at.slice(5, 16)}`, "help-text"),
         el("span", "", "ho-spacer"), btn("編輯", () => editQ(q, card), "text-button"),
         btn("刪除", async () => { if (confirm(`刪除第 ${i + 1} 題？`)) { try { await api(`/api/handover/${current.id}/questions/${q.id}`, "DELETE"); renderQuiz(); } catch (e) { status(e.message); } } }, "text-button danger"));
-      card.append(top, el("p", q.question, "ho-question"), el("p", `標準答案：${q.answer}`), ...(q.source ? [el("p", `出處：「${plain(q.source)}」`, "help-text")] : []));
+      card.append(top, el("p", q.question, "ho-question"));
+      if (q.options.length === 4) {
+        const list = el("ol", undefined, "ho-opt-list");
+        q.options.forEach((o, k) => list.append(el("li", `${LETTERS[k]}. ${o}${k === q.correct ? "　✓ 正確答案" : ""}`, k === q.correct ? "is-right" : "")));
+        card.append(list);
+      } else card.append(el("p", "這題是舊版的簡答題，請按「編輯」補上 4 個選項，或刪除。", "runtime-error"));
+      if (q.answer) card.append(el("p", `解析：${q.answer}`, "help-text"));
+      if (q.source) card.append(el("p", `出處：「${plain(q.source)}」`, "help-text"));
       wrap.append(card);
     });
     byId("ho-view").replaceChildren(wrap);
   }
   function editQ(q, anchor) {
     const form = el("form", undefined, "admin-create-box");
-    const inputs = {
-      module: Object.assign(el("input"), { value: q?.module || "", maxLength: 80, placeholder: "例如 data/" }),
-      question: Object.assign(el("textarea"), { value: q?.question || "", rows: 2, maxLength: 500, required: true }),
-      answer: Object.assign(el("textarea"), { value: q?.answer || "", rows: 3, maxLength: 2000, required: true }),
-      source: Object.assign(el("textarea"), { value: q?.source || "", rows: 2, maxLength: 1000 }),
-    };
-    form.append(el("h3", q ? "編輯題目" : "新增題目"));
-    for (const [key, label] of [["module", "模組"], ["question", "題目"], ["answer", "標準答案"], ["source", "出處（統整文件中的原文，選填）"]]) { const row = el("label"); row.append(label, inputs[key]); form.append(row); }
-    form.append(Object.assign(el("div", undefined, "button-row"), {}));
+    const input = (value, max, rows) => rows ? Object.assign(el("textarea"), { value: value || "", rows, maxLength: max }) : Object.assign(el("input"), { value: value || "", maxLength: max });
+    const question = input(q?.question, 500, 2); question.required = true;
+    const options = [0, 1, 2, 3].map(k => { const box = input(q?.options?.[k], 300); box.required = true; return box; });
+    const correct = el("select"); LETTERS.forEach((l, k) => correct.append(Object.assign(el("option", l), { value: String(k) })));
+    correct.value = String(q?.correct ?? 0);
+    const module = input(q?.module, 80), answer = input(q?.answer, 2000, 3), source = input(q?.source, 1000, 2);
+    const row = (label, node) => { const r = el("label"); r.append(label, node); return r; };
+    form.append(el("h3", q ? "編輯題目" : "新增題目"), row("題目", question), ...options.map((box, k) => row(`選項 ${LETTERS[k]}`, box)),
+      row("正確答案", correct), row("類別（選填，例如 核心概念、流程）", module), row("解析：為什麼正確（選填）", answer), row("出處：統整文件中的原文（選填）", source),
+      Object.assign(el("div", undefined, "button-row"), {}));
     form.lastChild.append(el("button", "儲存", "primary-button"), btn("取消", renderManage, "text-button"));
     form.onsubmit = async event => {
-      event.preventDefault(); const body = {}; for (const k in inputs) body[k] = inputs[k].value;
+      event.preventDefault();
+      const body = { question: question.value, options: options.map(o => o.value), correct: Number(correct.value), module: module.value, answer: answer.value, source: source.value };
       try { await api(q ? `/api/handover/${current.id}/questions/${q.id}` : `/api/handover/${current.id}/questions`, "POST", body); renderQuiz(); }
       catch (error) { status(error.message); }
     };
     if (anchor) anchor.replaceWith(form); else byId("ho-view").firstChild.after(form);
-    inputs.question.focus();
+    question.focus();
   }
 })();

@@ -105,6 +105,11 @@ CREATE TABLE IF NOT EXISTS handover_attempts (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_attempts ON handover_attempts(handover_id, id DESC);
+CREATE TABLE IF NOT EXISTS handover_members (
+    handover_id INTEGER NOT NULL REFERENCES handovers(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL, added_at TEXT NOT NULL,
+    PRIMARY KEY (handover_id, user_id)
+);
 """
 
 
@@ -188,6 +193,8 @@ class HandoverManager:
             for action in ("UPDATE", "DELETE"):
                 conn.execute(f"""CREATE TRIGGER IF NOT EXISTS doc_history_no_{action.lower()} BEFORE {action} ON handover_doc_history
                     BEGIN SELECT RAISE(ABORT, '修改紀錄只能新增'); END""")
+            if "share_all" not in {r["name"] for r in conn.execute("PRAGMA table_info(handovers)")}:
+                conn.execute("ALTER TABLE handovers ADD COLUMN share_all INTEGER NOT NULL DEFAULT 0")  # 1＝全實驗室都看得到
             cols = {r["name"] for r in conn.execute("PRAGMA table_info(handover_questions)")}
             if "options" not in cols:  # 舊版是簡答題；改成四選一，answer 欄位改當「解析」
                 conn.execute("ALTER TABLE handover_questions ADD COLUMN options TEXT NOT NULL DEFAULT '[]'")
@@ -214,17 +221,75 @@ class HandoverManager:
             row = conn.execute("SELECT * FROM handovers WHERE id=?", (handover_id,)).fetchone()
         return dict(row) if row else None
 
-    @staticmethod
-    def can_access(user, item):
-        """交接人、同一個共享專案的成員都看得到也都能改；管理員看得到。"""
+    def can_access(self, user, item):
+        """看得到也能改的人：交接人、被分享的成員、設為全實驗室公開時的所有人、程式來源共享專案的成員；管理員看得到。"""
         if not item:
             return False
-        if item["owner_id"] == user["id"] or user["role"] == "admin":
+        if item["owner_id"] == user["id"] or user["role"] == "admin" or item.get("share_all"):
             return True
+        with self._conn() as conn:
+            if conn.execute("SELECT 1 FROM handover_members WHERE handover_id=? AND user_id=?", (item["id"], user["id"])).fetchone():
+                return True
         if item["project_id"]:
             from app.storage.memory import memory_manager
             return memory_manager.project_role(item["project_id"], user["id"]) is not None
         return False
+
+    # ---------- 分享 ----------
+    def _require_owner(self, handover_id, user):
+        item = self.require(handover_id, user)
+        if item["owner_id"] != user["id"] and user["role"] != "admin":
+            raise HandoverError("只有建立這份交接的人或管理員可以管理分享。", 403)
+        return item
+
+    def members(self, handover_id, user):
+        item = self.require(handover_id, user)
+        from app.storage.users import user_manager
+        with self._conn() as conn:
+            ids = [r["user_id"] for r in conn.execute("SELECT user_id FROM handover_members WHERE handover_id=? ORDER BY added_at", (handover_id,))]
+        people = []
+        for uid in ids:
+            u = user_manager.get(uid)
+            if u:
+                people.append({"id": uid, "username": u["username"], "real_name": u.get("real_name") or ""})
+        project = None
+        if item["project_id"]:
+            from app.storage.memory import memory_manager
+            p = memory_manager.get_project(item["project_id"])
+            project = p["name"] if p else None
+        return {"owner_name": item["owner_name"], "share_all": bool(item.get("share_all")), "members": people, "project": project,
+                "can_manage": item["owner_id"] == user["id"] or user["role"] == "admin"}
+
+    def add_member(self, handover_id, username, user):
+        item = self._require_owner(handover_id, user)
+        from app.storage.users import user_manager
+        target = user_manager.find((username or "").strip())
+        if not target or target["status"] != "active":
+            raise HandoverError("找不到這個帳號，或帳號尚未啟用。", 404)
+        if target["id"] == item["owner_id"]:
+            raise HandoverError("這是交接人自己。")
+        with self._conn() as conn:
+            conn.execute("INSERT OR IGNORE INTO handover_members (handover_id, user_id, added_at) VALUES (?,?,?)", (handover_id, target["id"], _now()))
+        try:
+            from app.storage.notifications import notify
+            notify(target["id"], user, "有交接分享給你", f"{_name(user)} 把交接「{item['name']}」分享給你。", f"handover:{handover_id}")
+        except Exception:
+            log("handover.notify_failed", level=30, exc_info=True)
+        log("handover.shared", handover_id=handover_id, user_id=target["id"], by=user["id"])
+        return self.members(handover_id, user)
+
+    def remove_member(self, handover_id, member_id, user):
+        item = self.require(handover_id, user)
+        if member_id != user["id"]:  # 自己可以退出，移除別人要交接人或管理員
+            self._require_owner(handover_id, user)
+        with self._conn() as conn:
+            conn.execute("DELETE FROM handover_members WHERE handover_id=? AND user_id=?", (handover_id, member_id))
+        return self.members(handover_id, user) if self.can_access(user, self.get(handover_id)) else {"left": True}
+
+    def set_share_all(self, handover_id, value, user):
+        self._require_owner(handover_id, user)
+        self._set(handover_id, share_all=1 if value else 0)
+        return self.members(handover_id, user)
 
     def require(self, handover_id, user):
         item = self.get(handover_id)

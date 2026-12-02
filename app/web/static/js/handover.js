@@ -56,6 +56,7 @@
     byId("ho-badges").replaceChildren(...(item ? [chip(KIND[item.kind]), chip(STATUS[item.status])] : []));
     const actions = [];
     if (item) {
+      actions.push(btn("分享", () => openShare(item)));
       if (["queued", "running"].includes(item.status)) actions.push(btn("停止", async () => { await call(`/api/handover/${item.id}/stop`, "POST"); }));
       else actions.push(btn("重新分析", async () => {
         if (!confirm("重新分析？沒改過的檔案會沿用舊摘要；有人修改過的文件與題目會保留。")) return;
@@ -73,8 +74,56 @@
     catch (error) { status(error.message); throw error; }
   }
 
+  // ---------------- 分享 ----------------
+  async function openShare(item) {
+    const box = el("div", undefined, "ho-card ho-share");
+    byId("ho-share-slot").replaceChildren(box);
+    async function render(data) {
+      box.replaceChildren();
+      const head = el("div", undefined, "ho-doc-head");
+      head.append(el("h3", "分享這份交接"), el("span", "", "ho-spacer"), btn("關閉", () => box.remove(), "text-button"));
+      box.append(head, el("p", "被分享的人可以閱讀、修改文件與題目，也能作答。", "help-text"));
+      const all = el("label", undefined, "ho-share-all");
+      const check = Object.assign(el("input"), { type: "checkbox", checked: data.share_all, disabled: !data.can_manage });
+      check.onchange = async () => { try { render(await api(`/api/handover/${item.id}/share_all`, "POST", { value: check.checked })); await refreshList(); } catch (e) { status(e.message); } };
+      all.append(check, el("span", "全實驗室的人都看得到"));
+      box.append(all);
+      const list = el("div", undefined, "ho-share-list");
+      list.append(Object.assign(el("div", undefined, "ho-share-row"), {}));
+      list.lastChild.append(el("strong", data.owner_name), el("span", "交接人", "help-text"));
+      if (data.project) { const row = el("div", undefined, "ho-share-row"); row.append(el("strong", `共享專案「${data.project}」的成員`), el("span", "跟著專案成員自動更新", "help-text")); list.append(row); }
+      for (const m of data.members) {
+        const row = el("div", undefined, "ho-share-row");
+        row.append(el("strong", m.real_name ? `${m.real_name}（${m.username}）` : m.username), el("span", "成員", "help-text"));
+        if (data.can_manage || m.id === currentUser.id) row.append(btn(m.id === currentUser.id ? "退出" : "移除", async () => {
+          try { const r = await api(`/api/handover/${item.id}/members/${encodeURIComponent(m.id)}`, "DELETE"); if (r.left) { current = null; await load(); } else render(r); }
+          catch (e) { status(e.message); }
+        }, "text-button danger"));
+        list.append(row);
+      }
+      box.append(list);
+      if (data.can_manage) {
+        const form = el("form", undefined, "button-row");
+        const input = Object.assign(el("input"), { placeholder: "輸入對方的帳號", maxLength: 32, required: true });
+        input.setAttribute("aria-label", "要分享的帳號");
+        form.append(input, el("button", "加入", "primary-button"));
+        form.onsubmit = async event => {
+          event.preventDefault();
+          try { render(await api(`/api/handover/${item.id}/members`, "POST", { username: input.value })); status(""); }
+          catch (e) { status(e.message); }
+        };
+        box.append(form); input.focus();
+      } else box.append(el("p", "只有交接人或管理員可以新增分享對象。", "help-text"));
+    }
+    try { render(await api(`/api/handover/${item.id}/members`)); } catch (e) { status(e.message); box.remove(); }
+  }
+  async function refreshList() {
+    try { list = (await api("/api/handover")).handovers; renderList(); } catch (_) { /* 下次再更新 */ }
+  }
+
   // ---------------- 新增 ----------------
   function newForm() {
+    byId("ho-share-slot").replaceChildren();
     current = null; clearInterval(poll); renderList(); header(null); byId("ho-tabs").hidden = true; status("");
     const form = el("form", undefined, "ho-new admin-create-box");
     let kind = "project", zip = null, pdf = null;
@@ -125,6 +174,7 @@
   // ---------------- 開啟一份交接 ----------------
   async function open(id, keepTab = false) {
     clearInterval(poll);
+    if (!current || current.id !== id) byId("ho-share-slot").replaceChildren();  // 換到別份交接就收起分享面板
     try { current = await api(`/api/handover/${id}`); }
     catch (error) { status(error.message); current = null; return; }
     const index = list.findIndex(item => item.id === current.id);

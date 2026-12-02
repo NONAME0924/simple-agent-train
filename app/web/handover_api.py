@@ -75,6 +75,14 @@ class NewHandover(BaseModel):
     pdf_name: str = Field(default="", max_length=200)
 
 
+class MemberIn(BaseModel):
+    username: str = Field(max_length=64)
+
+
+class ShareAllIn(BaseModel):
+    value: bool
+
+
 class DocIn(BaseModel):
     content: str = Field(max_length=70000)
 
@@ -145,6 +153,26 @@ def stop(handover_id: int, request: Request):
 def delete(handover_id: int, request: Request):
     _run(lambda: handover_manager.delete(handover_id, request.state.user))
     return {"status": "ok"}
+
+
+@router.get("/api/handover/{handover_id}/members")
+def members(handover_id: int, request: Request):
+    return _run(lambda: handover_manager.members(handover_id, request.state.user))
+
+
+@router.post("/api/handover/{handover_id}/members")
+def add_member(handover_id: int, data: MemberIn, request: Request):
+    return _run(lambda: handover_manager.add_member(handover_id, data.username, request.state.user))
+
+
+@router.delete("/api/handover/{handover_id}/members/{member_id}")
+def remove_member(handover_id: int, member_id: str, request: Request):
+    return _run(lambda: handover_manager.remove_member(handover_id, member_id, request.state.user))
+
+
+@router.post("/api/handover/{handover_id}/share_all")
+def share_all(handover_id: int, data: ShareAllIn, request: Request):
+    return _run(lambda: handover_manager.set_share_all(handover_id, data.value, request.state.user))
 
 
 @router.post("/api/handover/{handover_id}/docs/{key}")

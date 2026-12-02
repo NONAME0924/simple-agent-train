@@ -520,3 +520,12 @@ body:not([data-view="chat"]) :is(#sidebar,#main-column,#workspace-drawer,#panel-
 .ho-letter { font-weight:600; color:var(--accent); min-width:14px; }
 .ho-opt-list { margin:6px 0; padding-left:0; list-style:none; display:flex; flex-direction:column; gap:4px; font-size:13px; }
 .ho-opt-list .is-right { color:var(--ok); font-weight:500; }
+
+.ho-share { display:flex; flex-direction:column; gap:10px; margin-bottom:14px; max-width:620px; }
+.ho-share h3 { margin:0; }
+.modal-body label.ho-share-all { flex-direction:row; align-items:center; gap:8px; font-size:13px; color:var(--ink); }
+.ho-share-list { display:flex; flex-direction:column; border:1px solid var(--line); border-radius:10px; }
+.ho-share-row { display:flex; align-items:center; gap:10px; padding:9px 12px; border-top:1px solid var(--line); }
+.ho-share-row:first-child { border-top:0; }
+.ho-share-row .help-text { margin:0 auto 0 0; }
+.ho-share form input { flex:1; min-width:160px; }

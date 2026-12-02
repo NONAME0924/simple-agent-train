@@ -33,6 +33,7 @@ function showLogin(message = "") {
   document.getElementById("rail-admin").hidden = true;
   document.getElementById("rail-equipment").hidden = true;
   document.getElementById("rail-lunch").hidden = true;
+  document.getElementById("rail-handover").hidden = true;
   document.getElementById("rail-equipment-admin").hidden = true;
   document.getElementById("btn-notify").hidden = true;
   window.setAppView?.("chat");
@@ -54,6 +55,7 @@ function applyUser(user) {
   document.getElementById("rail-admin").hidden = user.role !== "admin";
   document.getElementById("rail-equipment").hidden = false;
   document.getElementById("rail-lunch").hidden = false;
+  document.getElementById("rail-handover").hidden = false;
   document.getElementById("rail-equipment-admin").hidden = !user.is_equipment_manager;
   document.getElementById("btn-notify").hidden = false;
   window.refreshNotify?.();

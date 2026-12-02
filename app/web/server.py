@@ -25,6 +25,7 @@ from app.web.finance_api import router as finance_router
 from app.web.equipment_api import router as equipment_router
 from app.web.notification_api import router as notification_router
 from app.web.lunch_api import router as lunch_router
+from app.web.handover_api import router as handover_router
 from app.web.auth import authorize
 from app.storage.users import user_manager
 
@@ -39,6 +40,8 @@ async def lifespan(app):
         print(f"\n[帳號] 已建立管理員 {username}，初始密碼：{generated}\n[帳號] 這個密碼只會顯示這一次，登入後請到右上角更改。\n", flush=True)
     if SERVER_HOST not in {"127.0.0.1", "localhost", "::1"}:
         print(f"[帳號] 服務開放在 {SERVER_HOST}:{SERVER_PORT}，同網路的人都能連到登入頁；建議搭配 HTTPS 並設定 AUTH_COOKIE_SECURE=1。", flush=True)
+    from app.storage.handover import handover_manager
+    handover_manager.resume()  # 伺服器重啟前沒做完的交接分析，接著做
     try:
         yield
     finally:
@@ -100,6 +103,7 @@ app.include_router(finance_router)
 app.include_router(equipment_router)
 app.include_router(notification_router)
 app.include_router(lunch_router)
+app.include_router(handover_router)
 
 
 @app.get("/api/health")

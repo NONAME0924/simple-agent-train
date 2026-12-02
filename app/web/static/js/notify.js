@@ -20,6 +20,7 @@
     const [area, sub, id] = (link || "").split(":");
     if (area === "finance") { byId("btn-finance").click(); if (sub === "review") byId("fin-tab-review").click(); }
     else if (area === "admin") byId("rail-admin").click();
+    else if (area === "handover") { byId("rail-handover").click(); if (sub) window.openHandover?.(Number(sub)); }
     else if (area === "equipment") {
       byId(currentUser?.is_equipment_manager ? "rail-equipment-admin" : "rail-equipment").click();
       if (sub) window.openEquipment?.(Number(sub));
